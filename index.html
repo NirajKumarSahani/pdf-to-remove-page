@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Remove Pages from PDF</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- PDF.js: Renders PDF pages for preview -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    <!-- pdf-lib: Modifies and creates PDFs -->
+    <script src="https://unpkg.com/pdf-lib/dist/pdf-lib.min.js"></script>
+
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        #loader {
+            border-top-color: #3498db;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .thumbnail-item {
+            cursor: pointer;
+            border: 3px solid transparent;
+            transition: all 0.2s ease-in-out;
+            position: relative;
+        }
+        .thumbnail-item.selected {
+            border-color: #ef4444; /* Red border for selected */
+            transform: scale(0.95);
+        }
+        .thumbnail-item.selected::after {
+            content: '✖';
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 48px;
+            color: rgba(239, 68, 68, 0.7);
+            font-weight: bold;
+            text-shadow: 0 0 5px white;
+        }
+        .thumbnail-item canvas {
+            opacity: 1;
+            transition: opacity 0.2s ease-in-out;
+        }
+        .thumbnail-item.selected canvas {
+            opacity: 0.4;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800">
+
+    <div class="w-full max-w-7xl mx-auto p-4 md:p-6">
+        <header class="text-center mb-6 bg-white p-6 rounded-xl shadow-md">
+            <h1 class="text-3xl md:text-4xl font-bold text-gray-900">Remove Pages from PDF</h1>
+            <p class="text-gray-500 mt-2">Click on pages to select them for removal, then download your new PDF.</p>
+        </header>
+
+        <!-- UPLOAD SCREEN -->
+        <div id="upload-container" class="w-full bg-white rounded-xl shadow-lg p-8 text-center">
+            <label for="pdf-upload" class="cursor-pointer group block w-full border-2 border-dashed border-gray-300 rounded-lg p-10 hover:border-blue-500 transition duration-300">
+                <div class="flex flex-col items-center justify-center">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-16 w-16 text-gray-400 group-hover:text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                    <p class="mt-4 text-lg text-gray-600">Drag & drop your PDF here or</p>
+                    <p class="mt-2 text-blue-600 font-semibold">Click to select a file</p>
+                </div>
+            </label>
+            <input type="file" id="pdf-upload" class="hidden" accept=".pdf">
+        </div>
+
+        <!-- EDITOR SCREEN -->
+        <div id="editor-container" class="hidden">
+            <div class="bg-white p-4 rounded-xl shadow-lg mb-6 sticky top-4 z-20 flex flex-wrap items-center justify-center gap-4">
+                <div class="font-semibold">
+                    <span id="selection-count">0</span> of <span id="total-pages">0</span> pages selected for removal.
+                </div>
+                <button id="download-btn" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-6 rounded-lg transition duration-300 shadow-md disabled:bg-gray-400 disabled:cursor-not-allowed">Remove Pages & Download</button>
+                <button id="reset-btn" class="bg-gray-500 hover:bg-gray-600 text-white font-bold py-2 px-4 rounded-lg transition duration-300">Start Over</button>
+            </div>
+
+            <div id="thumbnail-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 bg-white p-4 rounded-lg shadow-inner">
+                <!-- Thumbnails will be rendered here -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Loading Indicator -->
+    <div id="loading-overlay" class="hidden fixed inset-0 bg-black bg-opacity-70 z-50 flex items-center justify-center">
+        <div class="flex flex-col items-center">
+            <div id="loader" class="w-16 h-16 border-4 border-gray-200 rounded-full"></div>
+            <p id="loader-text" class="text-white text-xl mt-4">Processing...</p>
+        </div>
+    </div>
+
+    <script>
+        // Set the workerSrc for PDF.js
+        pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js`;
+
+        const uploadContainer = document.getElementById('upload-container');
+        const editorContainer = document.getElementById('editor-container');
+        const pdfUploadInput = document.getElementById('pdf-upload');
+        const thumbnailGrid = document.getElementById('thumbnail-grid');
+        const selectionCountSpan = document.getElementById('selection-count');
+        const totalPagesSpan = document.getElementById('total-pages');
+        const downloadBtn = document.getElementById('download-btn');
+        const resetBtn = document.getElementById('reset-btn');
+        const loadingOverlay = document.getElementById('loading-overlay');
+        const loaderText = document.getElementById('loader-text');
+
+        let pdfFile = null;
+        const pagesToRemove = new Set(); // Using a Set for efficient add/delete/check operations
+
+        // --- Event Listeners ---
+        pdfUploadInput.addEventListener('change', handleFileSelect);
+        downloadBtn.addEventListener('click', processAndDownload);
+        resetBtn.addEventListener('click', resetUI);
+        
+        // --- Core Functions ---
+        
+        async function handleFileSelect(event) {
+            const file = event.target.files[0];
+            if (!file || file.type !== 'application/pdf') {
+                alert("Please select a valid PDF file.");
+                return;
+            }
+            pdfFile = file;
+            
+            showLoader(true, "Loading PDF preview...");
+            try {
+                const loadingTask = pdfjsLib.getDocument(URL.createObjectURL(pdfFile));
+                const pdfDoc = await loadingTask.promise;
+                
+                totalPagesSpan.textContent = pdfDoc.numPages;
+                updateSelectionCount();
+                
+                thumbnailGrid.innerHTML = ''; // Clear previous thumbnails
+                
+                // Render all pages as thumbnails
+                for (let i = 1; i <= pdfDoc.numPages; i++) {
+                    await renderPageThumbnail(pdfDoc, i);
+                }
+                
+                uploadContainer.classList.add('hidden');
+                editorContainer.classList.remove('hidden');
+                
+            } catch (error) {
+                console.error("Error loading PDF:", error);
+                alert("Could not load PDF. The file might be corrupted or password-protected.");
+                resetUI();
+            } finally {
+                showLoader(false);
+            }
+        }
+        
+        async function renderPageThumbnail(pdfDoc, pageNum) {
+            const page = await pdfDoc.getPage(pageNum);
+            const scale = 0.2;
+            const viewport = page.getViewport({ scale });
+            
+            const canvas = document.createElement('canvas');
+            const context = canvas.getContext('2d');
+            canvas.height = viewport.height;
+            canvas.width = viewport.width;
+            
+            await page.render({ canvasContext: context, viewport: viewport }).promise;
+            
+            const thumbnailItem = document.createElement('div');
+            thumbnailItem.className = 'thumbnail-item bg-white rounded-lg shadow-md overflow-hidden';
+            thumbnailItem.dataset.pageNum = pageNum;
+            
+            const pageNumberLabel = document.createElement('div');
+            pageNumberLabel.className = 'text-center text-xs p-1 bg-gray-200 font-medium';
+            pageNumberLabel.textContent = `Page ${pageNum}`;
+            
+            thumbnailItem.appendChild(canvas);
+            thumbnailItem.appendChild(pageNumberLabel);
+            
+            thumbnailItem.addEventListener('click', () => togglePageSelection(thumbnailItem));
+            
+            thumbnailGrid.appendChild(thumbnailItem);
+        }
+        
+        function togglePageSelection(thumbnailItem) {
+            const pageNum = parseInt(thumbnailItem.dataset.pageNum);
+            thumbnailItem.classList.toggle('selected');
+            
+            if (pagesToRemove.has(pageNum)) {
+                pagesToRemove.delete(pageNum);
+            } else {
+                pagesToRemove.add(pageNum);
+            }
+            updateSelectionCount();
+        }
+        
+        function updateSelectionCount() {
+            selectionCountSpan.textContent = pagesToRemove.size;
+            downloadBtn.disabled = pagesToRemove.size === 0;
+        }
+
+        async function processAndDownload() {
+            if (pagesToRemove.size === 0) {
+                alert("Please select at least one page to remove.");
+                return;
+            }
+            
+            const totalPages = parseInt(totalPagesSpan.textContent);
+            if (pagesToRemove.size === totalPages) {
+                alert("You cannot remove all pages from the document.");
+                return;
+            }
+            
+            showLoader(true, "Removing pages...");
+
+            try {
+                const { PDFDocument } = PDFLib;
+                
+                const existingPdfBytes = await pdfFile.arrayBuffer();
+                const pdfDoc = await PDFDocument.load(existingPdfBytes);
+                
+                // Sort pages to remove in descending order to avoid index shifting issues
+                const pagesToRemoveSorted = Array.from(pagesToRemove).sort((a, b) => b - a);
+                
+                pagesToRemoveSorted.forEach(pageNum => {
+                    // pdf-lib uses 0-based indexing for pages
+                    pdfDoc.removePage(pageNum - 1);
+                });
+                
+                const pdfBytes = await pdfDoc.save();
+                
+                const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `modified-${pdfFile.name}`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                
+            } catch (error) {
+                console.error("Failed to process PDF:", error);
+                alert("An error occurred while removing the pages. Please try again.");
+            } finally {
+                showLoader(false);
+            }
+        }
+        
+        function resetUI() {
+            pdfFile = null;
+            pagesToRemove.clear();
+            pdfUploadInput.value = '';
+            editorContainer.classList.add('hidden');
+            uploadContainer.classList.remove('hidden');
+            thumbnailGrid.innerHTML = '';
+        }
+
+        function showLoader(show, message = "Processing...") {
+            loaderText.textContent = message;
+            loadingOverlay.classList.toggle('hidden', !show);
+        }
+    </script>
+
+</body>
+</html>
